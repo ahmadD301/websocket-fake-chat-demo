@@ -1,6 +1,17 @@
+using System.Collections.Concurrent;
 using System.Net.WebSockets;
 
 var builder = WebApplication.CreateBuilder(args);
+
+ConcurrentDictionary<Guid, WebSocket> clients = new();
+var users = new List<User>
+{
+    new("1", "Ahmad"),
+    new("2", "Yousef"),
+    new("3", "Mohammad")
+};
+
+
 builder.Services.AddCors(options =>
 {
     options.AddDefaultPolicy(policy =>
@@ -24,10 +35,13 @@ app.Map("/ws",  async (HttpContext context) =>
     {
         // Accept the WebSocket connection
         var webSocket = await context.WebSockets.AcceptWebSocketAsync();
-        Console.WriteLine("WebSocket connection established");
+        var clientId = Guid.NewGuid();
+        clients.TryAdd(clientId, webSocket);
+        Console.WriteLine("WebSocket connection established with client: " + clientId);
+        await BroadcastMessage($"User {clientId} joined");
 
         // handle the WebSocket connection
-        await HandleWebSocket(webSocket);
+        await HandleWebSocket(clientId, webSocket);
     }
     else
     {
@@ -37,63 +51,8 @@ app.Map("/ws",  async (HttpContext context) =>
 
 });
 
-// Serve a simple HTML page to test from
-app.MapGet("/", (HttpContext context) =>
-{
-    var host = context.Request.Host.Value;
-
-    return Results.Content($$"""
-<!DOCTYPE html>
-<html>
-<head>
-    <title>WebSocket Learning</title>
-</head>
-<body>
-
-    <h1>WebSocket Test</h1>
-
-    <input id="message" placeholder="Type message..." />
-    <button onclick="sendMessage()">Send</button>
-
-    <ul id="messages"></ul>
-
-    <script>
-
-        const socket = new WebSocket("ws://{{host}}/ws");
-
-        socket.onopen = () => {
-            console.log("Connected to WebSocket");
-        };
-
-        socket.onmessage = (event) => {
-            const li = document.createElement("li");
-            li.textContent = event.data;
-            document.getElementById("messages").appendChild(li);
-        };
-
-        socket.onerror = (err) => {
-            console.log("WebSocket error:", err);
-        };
-
-        socket.onclose = () => {
-            console.log("WebSocket closed");
-        };
-
-        function sendMessage() {
-            const msg = document.getElementById("message").value;
-            socket.send(msg);
-        }
-
-    </script>
-
-</body>
-</html>
-""", "text/html");
-});
-
-
 app.Run();
-async Task HandleWebSocket(WebSocket webSocket)
+async Task HandleWebSocket(Guid clientId, WebSocket webSocket)
 {
     Console.WriteLine("[Server] Client connected!");
 
@@ -112,9 +71,9 @@ async Task HandleWebSocket(WebSocket webSocket)
                 Console.WriteLine($"[Server] Received: {receivedMessage}");
 
                 // Echo the message back to the client
-                string responseMessage = $"Echo: {receivedMessage}";
+                string responseMessage = $"[{clientId}] {receivedMessage}";
                 byte[] responseBytes = System.Text.Encoding.UTF8.GetBytes(responseMessage);
-                await webSocket.SendAsync(new ArraySegment<byte>(responseBytes), WebSocketMessageType.Text, true, CancellationToken.None);
+                await BroadcastMessage(responseMessage);
             }
             else if (result.MessageType == WebSocketMessageType.Close)
             {
@@ -139,6 +98,21 @@ async Task HandleWebSocket(WebSocket webSocket)
         {
             await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None);
         }
+        clients.TryRemove(clientId, out _);
+        await BroadcastMessage($"User {clientId} left");
         Console.WriteLine("[Server] Client disconnected!");
+        
+    }
+}
+
+async Task BroadcastMessage(string message)
+{
+    byte[] messageBytes = System.Text.Encoding.UTF8.GetBytes(message);
+    foreach (var client in clients.Values)
+    {
+        if (client.State == WebSocketState.Open)
+        {
+            await client.SendAsync(new ArraySegment<byte>(messageBytes), WebSocketMessageType.Text, true, CancellationToken.None);
+        }
     }
 }
